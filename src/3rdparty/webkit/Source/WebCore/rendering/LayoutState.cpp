@@ -87,12 +87,16 @@ LayoutState::LayoutState(LayoutState* prev, RenderBox* renderer, const IntSize& 
         m_pageOffset = IntSize(m_layoutOffset.width() + renderer->borderLeft() + renderer->paddingLeft(),
                                m_layoutOffset.height() + renderer->borderTop() + renderer->paddingTop());
         m_pageLogicalHeightChanged = pageLogicalHeightChanged;
+        // A new pagination context starts with no repeated table header reserved; the enclosing
+        // table section sets this explicitly while laying out its rows (see RenderTableSection::layoutRows).
+        m_pageRepeatableLogicalHeight = 0;
     } else {
         // If we don't establish a new page height, then propagate the old page height and offset down.
         m_pageLogicalHeight = m_next->m_pageLogicalHeight;
         m_pageLogicalHeightChanged = m_next->m_pageLogicalHeightChanged;
         m_pageOffset = m_next->m_pageOffset;
-        
+        m_pageRepeatableLogicalHeight = m_next->m_pageRepeatableLogicalHeight;
+
         // Disable pagination for objects we don't support.  For now this includes overflow:scroll/auto and inline blocks.
         if (renderer->isReplaced() || renderer->scrollsOverflow())
             m_pageLogicalHeight = 0;
@@ -110,6 +114,7 @@ LayoutState::LayoutState(RenderObject* root)
     : m_clipped(false)
     , m_pageLogicalHeight(0)
     , m_pageLogicalHeightChanged(false)
+    , m_pageRepeatableLogicalHeight(0)
     , m_columnInfo(0)
     , m_next(0)
 #ifndef NDEBUG
@@ -159,6 +164,7 @@ void LayoutState::clearPaginationInformation()
 {
     m_pageLogicalHeight = m_next->m_pageLogicalHeight;
     m_pageOffset = m_next->m_pageOffset;
+    m_pageRepeatableLogicalHeight = m_next->m_pageRepeatableLogicalHeight;
     m_columnInfo = m_next->m_columnInfo;
 }
 

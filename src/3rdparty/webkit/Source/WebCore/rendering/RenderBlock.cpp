@@ -6082,8 +6082,14 @@ int RenderBlock::adjustForUnsplittableChild(RenderBox* child, int logicalOffset,
     IntSize delta = layoutState->m_layoutOffset - layoutState->m_pageOffset;
     int offset = isHorizontalWritingMode() ? delta.height() : delta.width();
     int remainingLogicalHeight = (pageLogicalHeight - (offset + logicalOffset) % pageLogicalHeight) % pageLogicalHeight;
-    if (remainingLogicalHeight < childLogicalHeight)
-        return logicalOffset + remainingLogicalHeight;
+    if (remainingLogicalHeight < childLogicalHeight) {
+        // wkhtmltopdf: clear the repeated table header band on the next page (see adjustLinePositionForPagination).
+        // 0 outside a table with a repeated header, so this stays a no-op for ordinary content.
+        int pageRepeatableLogicalHeight = layoutState->m_pageRepeatableLogicalHeight;
+        if (pageRepeatableLogicalHeight >= pageLogicalHeight)
+            pageRepeatableLogicalHeight = 0;
+        return logicalOffset + remainingLogicalHeight + pageRepeatableLogicalHeight;
+    }
     return logicalOffset;
 }
 
@@ -6128,8 +6134,16 @@ void RenderBlock::adjustLinePositionForPagination(RootInlineBox* lineBox, int& d
             && !isPositioned() && !isTableCell())
             setPaginationStrut(remainingLogicalHeight + max(0, logicalOffset));
         else {
-            delta += remainingLogicalHeight;
-            lineBox->setPaginationStrut(remainingLogicalHeight);
+            // wkhtmltopdf: when this content lives inside a table that repaints its <thead> at the top of
+            // every continuation page, push the line past that repeated header band as well, so a line that
+            // moves to the next page lands below the header instead of underneath it. m_pageRepeatableLogicalHeight
+            // is 0 outside such tables, making this a no-op. Only the push (else) branch needs this because the
+            // if-branch keeps the line on the current page, where the header is not repeated.
+            int pageRepeatableLogicalHeight = layoutState->m_pageRepeatableLogicalHeight;
+            if (pageRepeatableLogicalHeight >= pageLogicalHeight)
+                pageRepeatableLogicalHeight = 0;
+            delta += remainingLogicalHeight + pageRepeatableLogicalHeight;
+            lineBox->setPaginationStrut(remainingLogicalHeight + pageRepeatableLogicalHeight);
             lineBox->setIsFirstAfterPageBreak(true);
         }
     } else if (remainingLogicalHeight == pageLogicalHeight && lineBox != firstRootBox())

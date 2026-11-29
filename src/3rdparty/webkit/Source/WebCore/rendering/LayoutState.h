@@ -44,6 +44,7 @@ public:
         : m_clipped(false)
         , m_pageLogicalHeight(0)
         , m_pageLogicalHeightChanged(false)
+        , m_pageRepeatableLogicalHeight(0)
         , m_columnInfo(0)
         , m_next(0)
 #ifndef NDEBUG
@@ -91,6 +92,10 @@ public:
 
     int m_pageLogicalHeight; // The current page height for the pagination model that encloses us.
     bool m_pageLogicalHeightChanged; // If our page height has changed, this will force all blocks to relayout.
+    int m_pageRepeatableLogicalHeight; // wkhtmltopdf: logical height of a repeated table header (<thead>) that is
+                                       // re-painted at the top of every continuation page. Content that paginates
+                                       // inside such a table must be offset by this much so it does not land under
+                                       // the repeated header. 0 when there is no repeated header.
     IntSize m_pageOffset; // The offset of the start of the first page in the nearest enclosing pagination model.
     ColumnInfo* m_columnInfo; // If the enclosing pagination model is a column model, then this will store column information for easy retrieval/manipulation.
 
