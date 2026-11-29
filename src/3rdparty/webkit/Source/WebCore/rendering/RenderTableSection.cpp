@@ -414,6 +414,60 @@ void RenderTableSection::layout()
     setNeedsLayout(false);
 }
 
+// wkhtmltopdf: true if the height of this row comes only from the content of its own cells,
+// so the row height can be measured again by relayoutRowCells(). Rows with explicit heights,
+// row-spanning cells or baseline alignment keep the old pagination.
+bool RenderTableSection::canRelayoutRowCells(int row)
+{
+    if (!m_grid[row].rowRenderer || !m_grid[row].logicalHeight.isAuto())
+        return false;
+
+    int nEffCols = table()->numEffCols();
+    for (int c = 0; c < nEffCols; c++) {
+        CellStruct& cs = cellAt(row, c);
+        RenderTableCell* cell = cs.primaryCell();
+        if (!cell || cs.inColSpan)
+            continue;
+        if (cell->row() != row || cell->rowSpan() != 1 || !cell->style()->logicalHeight().isAuto())
+            return false;
+        EVerticalAlign va = cell->style()->verticalAlign();
+        if (va == BASELINE || va == TEXT_BOTTOM || va == TEXT_TOP || va == SUPER || va == SUB)
+            return false;
+    }
+    return true;
+}
+
+// wkhtmltopdf: lay out the cells of a row again at logical position `top` and return the new
+// row height. Cell content paginates at the new position; content that moves to the next page
+// is also pushed below `repeatedHeaderHeight` (the band of all repeated headers on that page).
+int RenderTableSection::relayoutRowCells(int row, int top, int repeatedHeaderHeight)
+{
+    LayoutState* layoutState = view()->layoutState();
+    int savedBand = layoutState->m_pageRepeatableLogicalHeight;
+    bool savedPageLogicalHeightChanged = layoutState->m_pageLogicalHeightChanged;
+    layoutState->m_pageRepeatableLogicalHeight = repeatedHeaderHeight;
+    // The band can change while the cell position stays the same. Force the blocks inside the
+    // cell (nested tables too) to paginate again, as WebKit does when the page height changes.
+    layoutState->m_pageLogicalHeightChanged = true;
+
+    int rowHeight = 0;
+    int nEffCols = table()->numEffCols();
+    for (int c = 0; c < nEffCols; c++) {
+        CellStruct& cs = cellAt(row, c);
+        RenderTableCell* cell = cs.primaryCell();
+        if (!cell || cs.inColSpan)
+            continue;
+        cell->setLogicalLocation(cell->logicalLeft(), top);
+        cell->setChildNeedsLayout(true, false);
+        cell->layoutIfNeeded();
+        rowHeight = max(rowHeight, cell->logicalHeight() - cell->intrinsicPaddingBefore() - cell->intrinsicPaddingAfter());
+    }
+
+    layoutState->m_pageLogicalHeightChanged = savedPageLogicalHeightChanged;
+    layoutState->m_pageRepeatableLogicalHeight = savedBand;
+    return rowHeight;
+}
+
 int RenderTableSection::layoutRows(int toAdd, int headHeight, int footHeight)
 {
 #ifndef NDEBUG
@@ -503,18 +557,41 @@ int RenderTableSection::layoutRows(int toAdd, int headHeight, int footHeight)
         logicalRowHeights[r] = m_rowPos[r + 1] - m_rowPos[r] - vspacing;
     }
 
+    // Rows split across a page break under a repeated header (see below).
+    Vector<bool> splitRows(totalRows, false);
+
+    // wkhtmltopdf: band at the top of a continuation page that repeated headers cover.
+    // parentBand comes from the enclosing tables (set while their split row is laid out);
+    // this table adds its own <thead> below it.
+    int parentBand = view()->layoutState()->m_pageRepeatableLogicalHeight;
+    int bandHeight = parentBand + headHeight;
+
     // Make sure that cell contents do not overlap a page break
     if (view()->layoutState()->pageLogicalHeight()) {
         LayoutState* layoutState = view()->layoutState();
         int pageLogicalHeight = layoutState->m_pageLogicalHeight;
         int pageOffset = 0;
+        bool rowsFollowSplit = false;
+        if (bandHeight >= pageLogicalHeight) {
+            parentBand = 0;
+            bandHeight = headHeight;
+        }
 
         for (int r = 0; r < totalRows; ++r) {
             m_rowPos[r] += pageOffset;
             int remainingLogicalHeight = pageLogicalHeight - layoutState->pageLogicalOffset(m_rowPos[r]) % pageLogicalHeight;
             int availableHeight = remainingLogicalHeight - footHeight - vspacing;
             RenderTableRow* rowRenderer = m_grid[r].rowRenderer;
-            
+
+            // wkhtmltopdf: rows below a split row are at new positions, but their heights still hold
+            // the pagination struts of the cell layout at the old position. Measure them again.
+            bool canRelayout = bandHeight && !toAdd && canRelayoutRowCells(r);
+            if (rowsFollowSplit && canRelayout) {
+                int rowHeight = relayoutRowCells(r, m_rowPos[r], parentBand);
+                pageOffset += rowHeight - logicalRowHeights[r];
+                logicalRowHeights[r] = rowHeight;
+            }
+
             int rowRequiredHeight = 0;
 
             for (int c = 0; c < nEffCols; c++) {
@@ -530,10 +607,30 @@ int RenderTableSection::layoutRows(int toAdd, int headHeight, int footHeight)
                 }
             }
             int requiredHeight = max(logicalRowHeights[r], rowRequiredHeight);
-            if (requiredHeight >= availableHeight && requiredHeight < pageLogicalHeight) {
-                pageOffset += remainingLogicalHeight + headHeight;
+            // wkhtmltopdf: a tall row in a table with a repeated <thead> is split across the page
+            // break instead of being moved whole (a row taller than a page cannot be moved to fit;
+            // a row taller than 1/4 page would leave a large blank band). Short rows and rows with
+            // `page-break-inside: avoid` are still moved whole.
+            bool splitRow = canRelayout && requiredHeight > availableHeight
+                && (requiredHeight >= pageLogicalHeight
+                    || (rowRenderer->style()->pageBreakInside() != PBAVOID && requiredHeight > pageLogicalHeight / 4));
+            if (splitRow) {
+                // Content that moves to the next page must land below all repeated headers.
+                splitRows[r] = true;
+                rowsFollowSplit = true;
+                int splitHeight = relayoutRowCells(r, m_rowPos[r], bandHeight);
+                pageOffset += splitHeight - logicalRowHeights[r];
+                logicalRowHeights[r] = splitHeight;
+            } else if (requiredHeight >= availableHeight && requiredHeight < pageLogicalHeight) {
+                pageOffset += remainingLogicalHeight + bandHeight;
                 if (requiredHeight > availableHeight) {
-                    m_rowPos[r] += remainingLogicalHeight + headHeight;
+                    m_rowPos[r] += remainingLogicalHeight + bandHeight;
+                    if (rowsFollowSplit && canRelayout) {
+                        // Measure the moved row at its new position (see above).
+                        int movedHeight = relayoutRowCells(r, m_rowPos[r], parentBand);
+                        pageOffset += movedHeight - logicalRowHeights[r];
+                        logicalRowHeights[r] = movedHeight;
+                    }
                 }
             }
         }
@@ -673,7 +770,11 @@ int RenderTableSection::layoutRows(int toAdd, int headHeight, int footHeight)
             if (!cell->needsLayout() && view()->layoutState()->pageLogicalHeight() && view()->layoutState()->pageLogicalOffset(cell->logicalTop()) != cell->pageLogicalOffset())
                 cell->setChildNeedsLayout(true, false);
 
+            // wkhtmltopdf: keep the repeated-header band for a split row if its cell is laid out again.
+            if (splitRows[rindx])
+                view()->layoutState()->m_pageRepeatableLogicalHeight = bandHeight;
             cell->layoutIfNeeded();
+            view()->layoutState()->m_pageRepeatableLogicalHeight = parentBand;
 
             // FIXME: Make pagination work with vertical tables.
             if (style()->isHorizontalWritingMode() && view()->layoutState()->pageLogicalHeight() && cell->height() != rHeight)

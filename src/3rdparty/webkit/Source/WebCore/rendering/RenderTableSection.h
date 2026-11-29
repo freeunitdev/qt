@@ -122,6 +122,9 @@ protected:
     virtual void styleDidChange(StyleDifference, const RenderStyle* oldStyle);
 
 private:
+    bool canRelayoutRowCells(int row);
+    int relayoutRowCells(int row, int top, int repeatedHeaderHeight);
+
     virtual RenderObjectChildList* virtualChildren() { return children(); }
     virtual const RenderObjectChildList* virtualChildren() const { return children(); }
 

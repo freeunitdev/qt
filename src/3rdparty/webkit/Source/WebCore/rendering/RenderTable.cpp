@@ -336,7 +336,15 @@ void RenderTable::layout()
         LayoutState* layoutState = view()->layoutState();
         const int pageLogicalHeight = layoutState->m_pageLogicalHeight;
         const int remainingLogicalHeight = pageLogicalHeight - layoutState->pageLogicalOffset(0) % pageLogicalHeight;
-        if (remainingLogicalHeight > 0) {
+        // wkhtmltopdf: a nested table on a continuation page must start below the headers that the
+        // enclosing tables repeat there (0 outside such tables).
+        int parentBand = layoutState->m_pageRepeatableLogicalHeight;
+        if (parentBand >= pageLogicalHeight)
+            parentBand = 0;
+        const int offsetInPage = pageLogicalHeight - remainingLogicalHeight;
+        if (parentBand && offsetInPage < parentBand)
+            setPaginationStrut(parentBand - offsetInPage);
+        else if (remainingLogicalHeight > 0) {
             int requiredHeight = headHeight;
             if (m_caption && m_caption->style()->captionSide() != CAPBOTTOM) {
                 requiredHeight += m_caption->logicalHeight() + m_caption->marginBefore() + m_caption->marginAfter();
@@ -349,11 +357,13 @@ void RenderTable::layout()
                         RenderTableRow *firstRow = toRenderTableRow(firstCell->parent());
                         if (firstRow && firstRow->style()->pageBreakInside() == PBAVOID)
                             requiredHeight += firstCell->contentLogicalHeight() + firstCell->paddingTop(false) + firstCell->paddingBottom(false) + vBorderSpacing();
+                        else if (m_head)
+                            requiredHeight += firstRowLogicalHeightAfterHead(pageLogicalHeight);
                     }
                 }
             }
             if (requiredHeight > remainingLogicalHeight && requiredHeight < pageLogicalHeight) {
-                setPaginationStrut(remainingLogicalHeight);
+                setPaginationStrut(remainingLogicalHeight + parentBand);
             }
         }
     }
@@ -548,7 +558,10 @@ void RenderTable::paintObject(PaintInfo& paintInfo, int tx, int ty)
         if (m_head) {
             IntPoint childPoint = flipForWritingMode(m_head, IntPoint(tx, ty), ParentToChildFlippingAdjustment);
             if (info.rect.y() > childPoint.y() + m_head->y()) {
-                repaintedHeadPoint = IntPoint(childPoint.x(), info.rect.y() - m_head->y());
+                // wkhtmltopdf: a nested table repaints its header below the headers of the
+                // enclosing tables, not over them.
+                int parentBand = enclosingRepeatedHeadHeight(info.rect.y(), ty);
+                repaintedHeadPoint = IntPoint(childPoint.x(), info.rect.y() + parentBand - m_head->y());
                 repaintedHead = true;
 
                 RenderObject* headObj = dynamic_cast<RenderObject*>(m_head);
@@ -657,6 +670,46 @@ void RenderTable::paintObject(PaintInfo& paintInfo, int tx, int ty)
     // Paint outline.
     if ((paintPhase == PaintPhaseOutline || paintPhase == PaintPhaseSelfOutline) && hasOutline() && style()->visibility() == VISIBLE)
         paintOutline(paintInfo.context, tx, ty, width(), height());
+}
+
+// wkhtmltopdf: height of the first body row that must fit on the page below <thead>, so the header
+// is not left alone at the bottom of a page. RenderTableSection::layoutRows() moves a short row
+// whole and splits a tall one (more than 1/4 page), so a short row needs its full height and a
+// tall row needs only its first line.
+int RenderTable::firstRowLogicalHeightAfterHead(int pageLogicalHeight) const
+{
+    int rowHeight = 0;
+    int firstLineHeight = 0;
+    for (int c = 0; c < numEffCols(); c++) {
+        RenderTableCell* cell = m_firstBody->primaryCellAt(0, c);
+        if (!cell || cell->row())
+            continue;
+        int before = cell->borderBefore() + cell->paddingBefore(false);
+        rowHeight = max(rowHeight, before + cell->contentLogicalHeight() + cell->paddingAfter(false) + cell->borderAfter());
+        firstLineHeight = max(firstLineHeight, before + cell->lineHeight(true, style()->isHorizontalWritingMode() ? HorizontalLine : VerticalLine, PositionOfInteriorLineBoxes));
+    }
+    int height = rowHeight > pageLogicalHeight / 4 ? min(rowHeight, firstLineHeight) : rowHeight;
+    return height + vBorderSpacing();
+}
+
+// wkhtmltopdf: total height of the headers that the enclosing tables repaint at the top of the
+// page that starts at pageTop. Same test as in paintObject(): a table repaints its header on a
+// page when the header starts above that page. ty is the paint position of this table.
+int RenderTable::enclosingRepeatedHeadHeight(int pageTop, int ty) const
+{
+    int ownTop = lroundf(localToAbsolute().y());
+    int height = 0;
+    for (RenderObject* o = parent(); o; o = o->parent()) {
+        if (!o->isTable())
+            continue;
+        RenderTableSection* head = toRenderTable(o)->header();
+        if (!head)
+            continue;
+        int headTop = ty + lroundf(head->localToAbsolute().y()) - ownTop;
+        if (pageTop > headTop)
+            height += head->logicalHeight();
+    }
+    return height;
 }
 
 void RenderTable::subtractCaptionRect(IntRect& rect) const

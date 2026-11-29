@@ -236,6 +236,8 @@ private:
     virtual void addOverflowFromChildren();
 
     void subtractCaptionRect(IntRect&) const;
+    int enclosingRepeatedHeadHeight(int pageTop, int ty) const;
+    int firstRowLogicalHeightAfterHead(int pageLogicalHeight) const;
 
     void recalcCaption(RenderBlock*) const;
     void recalcSections() const;
